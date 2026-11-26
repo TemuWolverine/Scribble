@@ -13,13 +13,13 @@
         <Grid RowDefinitions="Auto,*,Auto">
             <!-- Top Floating Utility & Mode Pills -->
             <Grid Grid.Row="0"
-                  ColumnDefinitions="Auto,*"
+                  ColumnDefinitions="*,Auto"
                   Margin="16,14,16,4"
                   ColumnSpacing="12">
                 <Border Grid.Column="0"
                         Classes="m3FloatingPill"
                         HorizontalAlignment="Left">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,12,2">
                             <Button Classes="m3IconBtn" Command="{Binding UndoCommand}" ToolTip.Tip="Undo (Ctrl+Z)">
                                 <PathIcon Classes="m3ActionIcon" Data="{StaticResource IconUndo}" />
@@ -40,7 +40,7 @@
                                       CornerRadius="12" />
                             <ComboBox ItemsSource="{Binding FrameRates}"
                                       SelectedItem="{Binding SelectedFps}"
-                                      Width="72"
+                                      Width="96"
                                       VerticalAlignment="Center"
                                       CornerRadius="12"
                                       ToolTip.Tip="Export frame rate (FPS)" />
@@ -72,7 +72,7 @@
                             </Button>
                             <Button Classes="m3ToolbarBtn"
                                     Command="{Binding GrabResolveFrameCommand}"
-                                    ToolTip.Tip="Grab the frame at the current playhead in DaVinci Resolve and set it as the canvas background">
+                                    ToolTip.Tip="Grab the frame at the current playhead in DaVinci Resolve and match the canvas resolution and frame rate">
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <PathIcon Classes="m3BtnIcon" Data="{StaticResource IconResolveFrame}" />
                                     <TextBlock Text="Grab Frame" VerticalAlignment="Center" />
@@ -84,8 +84,17 @@
                                     <TextBlock Text="Clear Ref" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
+                            <Button Classes="m3ToolbarBtn"
+                                    Command="{Binding MapPenDisplayCommand}"
+                                    IsVisible="{Binding IsWindowsPlatform}"
+                                    ToolTip.Tip="Set the display this window is on as the Windows pen input display">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <PathIcon Classes="m3BtnIcon" Data="{StaticResource IconPenDisplay}" />
+                                    <TextBlock Text="Pen Display" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
-                    </StackPanel>
+                    </WrapPanel>
                 </Border>
 
                 <!-- Active Mode & Status Pill -->
@@ -121,6 +130,7 @@
                                 Document="{Binding Document}"
                                 ActiveColor="{Binding ActiveColor}"
                                 BaseWidth="{Binding BaseWidth}"
+                                SmoothingLevel="{Binding SmoothingLevel}"
                                 IsEraserMode="{Binding IsEraserMode}"
                                 PenOnlyMode="{Binding PenOnlyMode}"
                                 IsPlaybackActive="{Binding IsPlaybackActive}"
@@ -203,6 +213,15 @@
                             <Slider Minimum="2" Maximum="36" Width="88" Value="{Binding BaseWidth}" VerticalAlignment="Center" />
                             <TextBlock Text="{Binding BaseWidth, StringFormat='{}{0:0}px'}"
                                        VerticalAlignment="Center" Foreground="{StaticResource M3OnSurfaceBrush}" FontSize="12" FontWeight="Bold" Width="34" />
+                        </StackPanel>
+
+                        <!-- Pen Smoothing -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,2,14,2"
+                                    ToolTip.Tip="Pen input smoothing for cleaner handwriting and lines">
+                            <TextBlock Text="Smooth" VerticalAlignment="Center" Foreground="{StaticResource M3OnSurfaceVariantBrush}" FontSize="12" FontWeight="Medium" />
+                            <Slider Minimum="0" Maximum="1" Width="76" Value="{Binding SmoothingLevel}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding SmoothingLevel, StringFormat='{}{0:P0}'}"
+                                       VerticalAlignment="Center" Foreground="{StaticResource M3OnSurfaceBrush}" FontSize="12" FontWeight="Bold" Width="36" />
                         </StackPanel>
 
                         <!-- Write-On Playback Controls -->

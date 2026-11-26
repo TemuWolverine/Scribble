@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
-namespace Scribble.Core.Integration;
+namespace Scribble.Integration;
 
 /// <summary>
 /// Result of grabbing the current playhead frame from DaVinci Resolve.
@@ -15,6 +15,7 @@ public sealed record ResolveFrameGrabResult(
     string? Timecode = null,
     int Width = 0,
     int Height = 0,
+    double FrameRate = 0.0,
     string? Error = null);
 
 /// <summary>
@@ -83,6 +84,31 @@ def parse_int(val):
         return int(float(val))
     except (TypeError, ValueError):
         return 0
+
+def parse_float(val):
+    try:
+        num = float(val)
+        return num if num > 0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+def get_timeline_setting(timeline, project, settings, key):
+    val = settings.get(key)
+    if val is not None and str(val).strip() != "":
+        return val
+    try:
+        val = timeline.GetSetting(key)
+        if val is not None and str(val).strip() != "":
+            return val
+    except Exception:
+        pass
+    try:
+        val = project.GetSetting(key)
+        if val is not None and str(val).strip() != "":
+            return val
+    except Exception:
+        pass
+    return None
 
 def get_timeline_context():
     try:
@@ -166,6 +192,54 @@ def get_timeline_context():
     }
 
     /// <summary>
+    /// Computes the DaVinci Resolve <c>TimelineItem.SetRightOffset</c> argument needed to resize
+    /// a clip from <paramref name="currentDurationFrames"/> to <paramref name="targetDurationFrames"/>.
+    /// </summary>
+    public static int ComputeRightOffsetForDuration(
+        int currentDurationFrames,
+        int currentRightOffsetFrames,
+        int targetDurationFrames) =>
+        currentRightOffsetFrames + currentDurationFrames - targetDurationFrames;
+
+    /// <summary>
+    /// Splits <paramref name="targetDurationFrames"/> into contiguous chunk durations (each &lt;= <paramref name="defaultChunkFrames"/>)
+    /// that sum to <paramref name="targetDurationFrames"/>, avoiding 1-frame trailing slivers when multiple chunks are required.
+    /// </summary>
+    public static IReadOnlyList<int> ComputeFusionClipChunkDurations(int targetDurationFrames, int defaultChunkFrames)
+    {
+        if (targetDurationFrames <= 0 || defaultChunkFrames <= 0)
+        {
+            return [];
+        }
+
+        if (targetDurationFrames <= defaultChunkFrames)
+        {
+            return [targetDurationFrames];
+        }
+
+        int fullChunks = targetDurationFrames / defaultChunkFrames;
+        int remainder = targetDurationFrames % defaultChunkFrames;
+        var chunks = new List<int>(fullChunks + (remainder > 0 ? 1 : 0));
+
+        for (int i = 0; i < fullChunks; i++)
+        {
+            chunks.Add(defaultChunkFrames);
+        }
+
+        if (remainder == 1 && defaultChunkFrames > 2)
+        {
+            chunks[^1] = defaultChunkFrames - 1;
+            chunks.Add(2);
+        }
+        else if (remainder > 0)
+        {
+            chunks.Add(remainder);
+        }
+
+        return chunks;
+    }
+
+    /// <summary>
     /// Builds the Python script executed against DaVinci Resolve's scripting API to export the playhead frame.
     /// </summary>
     public static string BuildPythonGrabScript()
@@ -187,19 +261,17 @@ def main():
     cur_tc = timeline.GetCurrentTimecode() or ""
     start_tc = timeline.GetStartTimecode() or "00:00:00:00"
     settings = timeline.GetSettings() or {}
-    try:
-        fps = float(settings.get("timelineFrameRate") or 24.0)
-    except (TypeError, ValueError):
-        fps = 24.0
-    width = parse_int(settings.get("timelineResolutionWidth"))
-    height = parse_int(settings.get("timelineResolutionHeight"))
+    fps = parse_float(get_timeline_setting(timeline, project, settings, "timelineFrameRate"))
+    tc_fps = fps if fps > 0 else 24.0
+    width = parse_int(get_timeline_setting(timeline, project, settings, "timelineResolutionWidth"))
+    height = parse_int(get_timeline_setting(timeline, project, settings, "timelineResolutionHeight"))
 
     ok = bool(project.ExportCurrentFrameAsStill(output_path))
     file_ready = os.path.isfile(output_path) and os.path.getsize(output_path) > 0
     error_msg = None
 
     if not ok or not file_ready:
-        frame_offset = max(0, tc_to_frames(cur_tc, fps) - tc_to_frames(start_tc, fps))
+        frame_offset = max(0, tc_to_frames(cur_tc, tc_fps) - tc_to_frames(start_tc, tc_fps))
         res = timeline.ExportFrame(frame_offset, {"outputType": "file", "filePath": output_path})
         ok = bool(isinstance(res, dict) and res.get("success"))
         file_ready = os.path.isfile(output_path) and os.path.getsize(output_path) > 0
@@ -213,6 +285,7 @@ def main():
         "timecode": cur_tc,
         "width": width,
         "height": height,
+        "fps": fps,
         "error": error_msg
     })
 
@@ -228,6 +301,43 @@ if __name__ == "__main__":
     public static string BuildPythonInjectScript()
     {
         return SharedPythonPrelude + "\n" + """
+def trim_item_duration(item, target_frames):
+    if not item or target_frames <= 0:
+        return False
+    cur_dur = int(round(float(item.GetDuration() or 0)))
+    if cur_dur <= 0:
+        return False
+    if cur_dur == target_frames:
+        return True
+    if target_frames > cur_dur or not hasattr(item, "SetRightOffset"):
+        return False
+    cur_right_off = int(round(float(item.GetRightOffset() or 0)))
+    new_right_off = cur_right_off + cur_dur - target_frames
+    return bool(item.SetRightOffset(new_right_off))
+
+def compute_chunk_durations(target_frames, default_dur):
+    if target_frames <= 0 or default_dur <= 0:
+        return []
+    if target_frames <= default_dur:
+        return [target_frames]
+    full_chunks = target_frames // default_dur
+    remainder = target_frames % default_dur
+    chunks = [default_dur] * full_chunks
+    if remainder == 1 and default_dur > 2:
+        chunks[-1] = default_dur - 1
+        chunks.append(2)
+    elif remainder > 0:
+        chunks.append(remainder)
+    return chunks
+
+def place_item(item, track_idx, dest_frame):
+    pos = item.GetPosition() or {}
+    cur_track = int(pos.get("trackIndex") or 0)
+    cur_start = int(round(float(pos.get("startFrame") if pos.get("startFrame") is not None else -1)))
+    if cur_track == track_idx and cur_start == dest_frame:
+        return True
+    return bool(item.SetPosition({"trackIndex": track_idx, "startFrame": dest_frame}))
+
 def main():
     if len(sys.argv) < 2 or not sys.argv[1]:
         emit({"success": False, "error": "Missing composition file path argument."})
@@ -246,12 +356,8 @@ def main():
     orig_tc = timeline.GetCurrentTimecode() or "00:00:00:00"
     start_tc = timeline.GetStartTimecode() or "00:00:00:00"
     start_frame = int(timeline.GetStartFrame() or 0)
-    end_frame = int(timeline.GetEndFrame() or start_frame)
     settings = timeline.GetSettings() or {}
-    try:
-        fps = float(settings.get("timelineFrameRate") or 24.0)
-    except (TypeError, ValueError):
-        fps = 24.0
+    fps = parse_float(get_timeline_setting(timeline, project, settings, "timelineFrameRate")) or 24.0
 
     frame_offset = max(0, tc_to_frames(orig_tc, fps) - tc_to_frames(start_tc, fps))
     playhead_frame = start_frame + frame_offset
@@ -263,7 +369,7 @@ def main():
     else:
         base_track = 0
 
-    check_dur = max(req_duration, int(round(fps * 5)))
+    check_dur = req_duration if req_duration > 0 else int(round(fps * 5))
     track_count = int(timeline.GetTrackCount("video") or 0)
     target_track = None
 
@@ -272,7 +378,8 @@ def main():
             continue
         items = timeline.GetItemListInTrack("video", t_idx) or []
         overlaps = any(
-            it.GetStart() < (playhead_frame + check_dur) and it.GetEnd() > playhead_frame
+            it.GetStart() < (playhead_frame + check_dur)
+            and it.GetEnd() > playhead_frame
             for it in items
         )
         if not overlaps:
@@ -291,47 +398,79 @@ def main():
             return
         target_track = int(timeline.GetTrackCount("video"))
 
-    end_tc = frames_to_tc(tc_to_frames(start_tc, fps) + max(0, end_frame - start_frame), fps)
     orig_lock_1 = bool(timeline.GetIsTrackLocked("video", 1))
-    new_item = None
-    moved = False
+    created_chunks = []
+    final_item = None
+    error_msg = None
+
+    def insert_at_end():
+        cur_end = int(timeline.GetEndFrame() or start_frame)
+        end_tc = frames_to_tc(tc_to_frames(start_tc, fps) + max(0, cur_end - start_frame), fps)
+        timeline.SetCurrentTimecode(end_tc)
+        return timeline.InsertFusionCompositionIntoTimeline()
 
     try:
         if orig_lock_1:
             timeline.SetTrackLock("video", 1, False)
-        timeline.SetCurrentTimecode(end_tc)
-        new_item = timeline.InsertFusionCompositionIntoTimeline()
-        if new_item:
-            moved = bool(new_item.SetPosition({"trackIndex": target_track, "startFrame": playhead_frame}))
+
+        first_item = insert_at_end()
+        if not first_item:
+            error_msg = "DaVinci Resolve did not create a Fusion composition timeline item."
+        else:
+            created_chunks.append(first_item)
+            default_dur = int(round(float(first_item.GetDuration() or 0)))
+            chunk_durs = compute_chunk_durations(req_duration, default_dur) if (req_duration > 0 and default_dur > 0) else [default_dur]
+
+            if chunk_durs[0] < default_dur:
+                trim_item_duration(first_item, chunk_durs[0])
+
+            if not place_item(first_item, target_track, playhead_frame):
+                error_msg = f"Failed to move Fusion composition to Video {target_track} at playhead."
+            elif len(chunk_durs) == 1:
+                final_item = first_item
+            else:
+                cursor_frame = playhead_frame + int(round(float(first_item.GetDuration() or chunk_durs[0])))
+                for d in chunk_durs[1:]:
+                    ch = insert_at_end()
+                    if not ch:
+                        error_msg = "DaVinci Resolve did not create a Fusion composition chunk."
+                        break
+                    created_chunks.append(ch)
+                    if d < default_dur:
+                        trim_item_duration(ch, d)
+                    if not place_item(ch, target_track, cursor_frame):
+                        error_msg = f"Failed to position Fusion composition chunk on Video {target_track}."
+                        break
+                    cursor_frame += int(round(float(ch.GetDuration() or d)))
+
+                if error_msg is None:
+                    final_item = timeline.CreateFusionClip(created_chunks)
+                    if not final_item:
+                        error_msg = "Failed to combine Fusion composition chunks to target duration."
+                    else:
+                        created_chunks = []
     finally:
         if orig_lock_1:
             timeline.SetTrackLock("video", 1, True)
         timeline.SetCurrentTimecode(orig_tc)
 
-    if not new_item:
+    if error_msg or not final_item:
+        if created_chunks:
+            timeline.DeleteClips(created_chunks, False)
+        if final_item:
+            timeline.DeleteClips([final_item], False)
         emit({
             "success": False,
             "project": project_name,
             "timeline": timeline_name,
             "timecode": orig_tc,
-            "error": "DaVinci Resolve did not create a Fusion composition timeline item."
+            "error": error_msg or "Failed to create Fusion composition timeline item."
         })
         return
 
-    if not moved:
-        timeline.DeleteClips([new_item], False)
-        emit({
-            "success": False,
-            "project": project_name,
-            "timeline": timeline_name,
-            "timecode": orig_tc,
-            "error": f"Failed to move Fusion composition to Video {target_track} at playhead."
-        })
-        return
-
-    imported = new_item.ImportFusionComp(comp_path)
+    imported = final_item.ImportFusionComp(comp_path)
     if not imported:
-        timeline.DeleteClips([new_item], False)
+        timeline.DeleteClips([final_item], False)
         emit({
             "success": False,
             "project": project_name,
@@ -341,10 +480,10 @@ def main():
         })
         return
 
-    pos = new_item.GetPosition() or {}
+    pos = final_item.GetPosition() or {}
     final_track = int(pos.get("trackIndex") or target_track)
-    final_start = int(pos.get("startFrame") or playhead_frame)
-    final_dur = int(new_item.GetDuration() or 0)
+    final_start = int(round(float(pos.get("startFrame") if pos.get("startFrame") is not None else playhead_frame)))
+    final_dur = int(round(float(final_item.GetDuration() or 0)))
 
     emit({
         "success": True,
@@ -381,6 +520,7 @@ if __name__ == "__main__":
             string? timecode = GetOptionalString(root, "timecode");
             int width = GetOptionalInt(root, "width");
             int height = GetOptionalInt(root, "height");
+            double frameRate = GetOptionalDouble(root, "fps");
             string? error = GetOptionalString(root, "error");
 
             if (!scriptSuccess)
@@ -392,6 +532,7 @@ if __name__ == "__main__":
                     Timecode: timecode,
                     Width: width,
                     Height: height,
+                    FrameRate: frameRate,
                     Error: string.IsNullOrWhiteSpace(error) ? "Failed to grab frame from DaVinci Resolve." : error);
             }
 
@@ -404,6 +545,7 @@ if __name__ == "__main__":
                     Timecode: timecode,
                     Width: width,
                     Height: height,
+                    FrameRate: frameRate,
                     Error: "DaVinci Resolve reported success, but no image data was produced.");
             }
 
@@ -414,7 +556,8 @@ if __name__ == "__main__":
                 TimelineName: timeline,
                 Timecode: timecode,
                 Width: width,
-                Height: height);
+                Height: height,
+                FrameRate: frameRate);
         }
     }
 
@@ -733,6 +876,27 @@ if __name__ == "__main__":
         }
 
         return prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out int val) ? val : 0;
+    }
+
+    private static double GetOptionalDouble(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var prop))
+        {
+            return 0.0;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out double num))
+        {
+            return double.IsFinite(num) && num > 0 ? num : 0.0;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            double.TryParse(prop.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+        {
+            return double.IsFinite(parsed) && parsed > 0 ? parsed : 0.0;
+        }
+
+        return 0.0;
     }
 
     private static void TryKillProcess(Process process)

@@ -1,6 +1,6 @@
-using Scribble.Core.Models;
+using Scribble.Models;
 
-namespace Scribble.Core.Processing;
+namespace Scribble.Processing;
 
 /// <summary>
 /// Helpers for write-on playback preview and frame-rate time conversion.
@@ -10,9 +10,12 @@ public static class WriteOnTimeline
     /// <summary>
     /// Converts a timestamp in milliseconds to a rounded frame index at the given FPS.
     /// </summary>
-    public static int TimeMsToFrame(double timeMs, int fps)
+    public static int TimeMsToFrame(double timeMs, double fps)
     {
-        if (fps <= 0) throw new ArgumentOutOfRangeException(nameof(fps));
+        if (double.IsNaN(fps) || double.IsInfinity(fps) || fps <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(fps));
+        }
         if (timeMs <= 0) return 0;
         return (int)Math.Round(timeMs / 1000.0 * fps);
     }

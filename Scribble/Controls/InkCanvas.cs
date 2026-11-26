@@ -6,8 +6,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Scribble.Core.Models;
-using Scribble.Core.Processing;
+using Scribble.Models;
+using Scribble.Processing;
 
 namespace Scribble.Controls;
 
@@ -25,6 +25,9 @@ public sealed class InkCanvas : Control
 
     public static readonly StyledProperty<double> BaseWidthProperty =
         AvaloniaProperty.Register<InkCanvas, double>(nameof(BaseWidth), 8.0);
+
+    public static readonly StyledProperty<double> SmoothingLevelProperty =
+        AvaloniaProperty.Register<InkCanvas, double>(nameof(SmoothingLevel), 0.5);
 
     public static readonly StyledProperty<bool> IsEraserModeProperty =
         AvaloniaProperty.Register<InkCanvas, bool>(nameof(IsEraserMode));
@@ -77,6 +80,12 @@ public sealed class InkCanvas : Control
     {
         get => GetValue(BaseWidthProperty);
         set => SetValue(BaseWidthProperty, value);
+    }
+
+    public double SmoothingLevel
+    {
+        get => GetValue(SmoothingLevelProperty);
+        set => SetValue(SmoothingLevelProperty, value);
     }
 
     public bool IsEraserMode
@@ -133,12 +142,19 @@ public sealed class InkCanvas : Control
     private readonly Stopwatch _sessionClock = new();
     private Stroke? _activeStroke;
     private IPointer? _capturedPointer;
+    private OneEuroStrokeFilter? _activeFilter;
+    private StrokePoint? _latestRawTip;
+    private double _lastSampleTimeMs;
 
     private static readonly IBrush CheckerLight = new SolidColorBrush(Color.FromRgb(42, 42, 48));
     private static readonly IBrush CheckerDark = new SolidColorBrush(Color.FromRgb(30, 30, 35));
     private static readonly IPen CanvasBorderPen = new Pen(new SolidColorBrush(Color.FromRgb(75, 85, 99)), 1.5);
 
-    public void ResetClock() => _sessionClock.Reset();
+    public void ResetClock()
+    {
+        _sessionClock.Reset();
+        _lastSampleTimeMs = 0;
+    }
 
     /// <summary>
     /// Computes the letterboxed rectangle inside this control that represents the document frame.
@@ -219,14 +235,21 @@ public sealed class InkCanvas : Control
             _sessionClock.Start();
         }
 
+        _activeFilter = new OneEuroStrokeFilter(SmoothingLevel);
+        double nowMs = _sessionClock.Elapsed.TotalMilliseconds;
+        _lastSampleTimeMs = nowMs;
+
         var (dx, dy) = ToDocCoords(current.Position, docRect);
         float pressure = NormalizePressure(current.Properties.Pressure, e.Pointer.Type);
+        var rawPt = new StrokePoint(dx, dy, pressure, nowMs);
+        var filteredPt = _activeFilter.Filter(rawPt);
+        _latestRawTip = rawPt;
 
         _activeStroke = new Stroke
         {
             Color = ActiveColor,
             BaseWidth = BaseWidth,
-            Points = [new StrokePoint(dx, dy, pressure, _sessionClock.Elapsed.TotalMilliseconds)]
+            Points = [filteredPt]
         };
 
         InvalidateVisual();
@@ -257,7 +280,9 @@ public sealed class InkCanvas : Control
         }
 
         var intermediate = e.GetIntermediatePoints(this);
-        double baseTime = _sessionClock.Elapsed.TotalMilliseconds;
+        double nowMs = _sessionClock.Elapsed.TotalMilliseconds;
+        double startMs = _lastSampleTimeMs;
+        double spanMs = Math.Max(0.5, nowMs - startMs);
         int count = intermediate.Count;
 
         for (int i = 0; i < count; i++)
@@ -265,6 +290,12 @@ public sealed class InkCanvas : Control
             var p = intermediate[i];
             var (dx, dy) = ToDocCoords(p.Position, docRect);
             float pressure = NormalizePressure(p.Properties.Pressure, e.Pointer.Type);
+            double sampleTimeMs = count > 0
+                ? startMs + spanMs * ((i + 1.0) / count)
+                : nowMs;
+
+            var rawPt = new StrokePoint(dx, dy, pressure, sampleTimeMs);
+            _latestRawTip = rawPt;
 
             // Avoid duplicate zero-distance points
             if (_activeStroke.Points.Count > 0)
@@ -276,9 +307,11 @@ public sealed class InkCanvas : Control
                 }
             }
 
-            _activeStroke.Points.Add(new StrokePoint(dx, dy, pressure, baseTime));
+            var filteredPt = _activeFilter?.Filter(rawPt) ?? rawPt;
+            _activeStroke.Points.Add(filteredPt);
         }
 
+        _lastSampleTimeMs = Math.Max(nowMs, _lastSampleTimeMs + 0.5);
         InvalidateVisual();
         e.Handled = true;
     }
@@ -307,11 +340,32 @@ public sealed class InkCanvas : Control
 
         if (_activeStroke is { Points.Count: > 0 } completed && Document is not null)
         {
+            if (_latestRawTip is { } tip && completed.Points.Count > 1)
+            {
+                var last = completed.Points[^1];
+                double dx = tip.X - last.X;
+                double dy = tip.Y - last.Y;
+                if (dx * dx + dy * dy > 0.25)
+                {
+                    double endTs = Math.Max(last.TimestampMs + 1.0, tip.TimestampMs);
+                    completed.Points.Add(tip with { TimestampMs = endTs });
+                }
+            }
+
+            if (SmoothingLevel > 0.01 && completed.Points.Count > 2)
+            {
+                var smoothedPts = StrokeSmoother.SmoothStroke(completed.Points, SmoothingLevel);
+                completed.Points.Clear();
+                completed.Points.AddRange(smoothedPts);
+            }
+
             Document.Strokes.Add(completed);
             StrokeCompleted?.Invoke(completed);
         }
 
         _activeStroke = null;
+        _activeFilter = null;
+        _latestRawTip = null;
         InvalidateVisual();
     }
 
@@ -330,19 +384,65 @@ public sealed class InkCanvas : Control
         for (int i = doc.Strokes.Count - 1; i >= 0; i--)
         {
             var stroke = doc.Strokes[i];
-            foreach (var pt in stroke.Points)
+            var pts = stroke.Points;
+            if (pts.Count == 0)
             {
-                double ox = pt.X - dx;
-                double oy = pt.Y - dy;
-                if (ox * ox + oy * oy <= hitRadiusSq)
+                continue;
+            }
+
+            bool hit = false;
+            if (pts.Count == 1)
+            {
+                double ox = pts[0].X - dx;
+                double oy = pts[0].Y - dy;
+                hit = ox * ox + oy * oy <= hitRadiusSq;
+            }
+            else
+            {
+                for (int j = 1; j < pts.Count; j++)
                 {
-                    doc.Strokes.RemoveAt(i);
-                    StrokeErased?.Invoke(stroke);
-                    InvalidateVisual();
-                    return;
+                    if (DistanceToSegmentSq(dx, dy, pts[j - 1].X, pts[j - 1].Y, pts[j].X, pts[j].Y) <= hitRadiusSq)
+                    {
+                        hit = true;
+                        break;
+                    }
                 }
             }
+
+            if (hit)
+            {
+                doc.Strokes.RemoveAt(i);
+                StrokeErased?.Invoke(stroke);
+                InvalidateVisual();
+                return;
+            }
         }
+    }
+
+    private static double DistanceToSegmentSq(
+        double px,
+        double py,
+        double ax,
+        double ay,
+        double bx,
+        double by)
+    {
+        double vx = bx - ax;
+        double vy = by - ay;
+        double lenSq = vx * vx + vy * vy;
+        if (lenSq <= 1e-9)
+        {
+            double dx = px - ax;
+            double dy = py - ay;
+            return dx * dx + dy * dy;
+        }
+
+        double t = Math.Clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0.0, 1.0);
+        double projX = ax + t * vx;
+        double projY = ay + t * vy;
+        double ox = px - projX;
+        double oy = py - projY;
+        return ox * ox + oy * oy;
     }
 
     private static float NormalizePressure(float rawPressure, PointerType type)
@@ -419,7 +519,22 @@ public sealed class InkCanvas : Control
 
                 if (_activeStroke is not null && !IsPlaybackActive)
                 {
-                    DrawStroke(context, _activeStroke.Points, _activeStroke.Color, _activeStroke.BaseWidth * scale, docRect, Document.Width, Document.Height);
+                    IReadOnlyList<StrokePoint> activePts = _activeStroke.Points;
+                    if (_latestRawTip is { } tip && _activeStroke.Points.Count > 0 && SmoothingLevel > 0.01)
+                    {
+                        var last = _activeStroke.Points[^1];
+                        double dx = tip.X - last.X;
+                        double dy = tip.Y - last.Y;
+                        if (dx * dx + dy * dy > 0.25)
+                        {
+                            var bridged = new List<StrokePoint>(_activeStroke.Points.Count + 1);
+                            bridged.AddRange(_activeStroke.Points);
+                            bridged.Add(tip);
+                            activePts = bridged;
+                        }
+                    }
+
+                    DrawStroke(context, activePts, _activeStroke.Color, _activeStroke.BaseWidth * scale, docRect, Document.Width, Document.Height);
                 }
             }
         }

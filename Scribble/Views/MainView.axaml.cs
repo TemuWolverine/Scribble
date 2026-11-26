@@ -10,7 +10,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Scribble.Core.Models;
+using Scribble.Models;
 using Scribble.ViewModels;
 
 namespace Scribble.Views;
@@ -108,6 +108,7 @@ public partial class MainView : UserControl
         {
             vm.CanvasInvalidated += () => CanvasControl.InvalidateVisual();
             vm.ResetClockRequested += () => CanvasControl.ResetClock();
+            vm.WindowHandleProvider = () => TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         }
     }
 

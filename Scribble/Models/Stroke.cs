@@ -1,4 +1,4 @@
-namespace Scribble.Core.Models;
+namespace Scribble.Models;
 
 /// <summary>
 /// A continuous pen/stylus stroke with timing and pressure samples.

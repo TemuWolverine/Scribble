@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Scribble.Core.Models;
+namespace Scribble.Models;
 
 /// <summary>
 /// RGBA color for a stroke.

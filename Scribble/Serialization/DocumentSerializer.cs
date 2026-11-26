@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Scribble.Core.Models;
+using Scribble.Models;
 
-namespace Scribble.Core.Serialization;
+namespace Scribble.Serialization;
 
 /// <summary>
 /// Serializes and deserializes <see cref="DrawingDocument"/> projects to JSON (.scribble).

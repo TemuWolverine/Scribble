@@ -1,4 +1,4 @@
-namespace Scribble.Core.Models;
+namespace Scribble.Models;
 
 /// <summary>
 /// Standard video/animation canvas resolution presets for DaVinci Resolve.
@@ -17,6 +17,19 @@ public sealed record CanvasPreset(string Name, int Width, int Height)
         Vertical1080,
         Square1080
     ];
+
+    public static CanvasPreset CreateForResolution(int width, int height)
+    {
+        foreach (var preset in All)
+        {
+            if (preset.Width == width && preset.Height == height)
+            {
+                return preset;
+            }
+        }
+
+        return new CanvasPreset($"{width}x{height}", width, height);
+    }
 
     public override string ToString() => Name;
 }

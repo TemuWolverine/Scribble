@@ -1,12 +1,12 @@
 using System;
 using System.IO;
-using Scribble.Core.Serialization;
+using Scribble.Serialization;
 
 namespace Scribble.Services;
 
 /// <summary>
 /// Loads and saves <see cref="AppSettings"/> in the platform's local application data folder
-/// (works on both Windows and Android without extra permissions).
+/// (stored in LocalApplicationData without extra permissions).
 /// </summary>
 public static class SettingsStore
 {

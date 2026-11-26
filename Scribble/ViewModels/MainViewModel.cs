@@ -10,11 +10,11 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Scribble.Core.Export;
-using Scribble.Core.Integration;
-using Scribble.Core.Models;
-using Scribble.Core.Processing;
-using Scribble.Core.Serialization;
+using Scribble.Export;
+using Scribble.Integration;
+using Scribble.Models;
+using Scribble.Processing;
+using Scribble.Serialization;
 using Scribble.Services;
 
 namespace Scribble.ViewModels;
@@ -54,9 +54,10 @@ public partial class MainViewModel : ViewModelBase
     private double _playbackStartOffsetMs;
     private ColorSwatch? _editingSwatch;
     private bool _updatingPickerFields;
+    private bool _isLoadingSettings;
 
-    public IReadOnlyList<CanvasPreset> Presets => CanvasPreset.All;
-    public IReadOnlyList<int> FrameRates { get; } = [24, 30, 60];
+    public ObservableCollection<CanvasPreset> Presets { get; } = new(CanvasPreset.All);
+    public ObservableCollection<FrameRateOption> FrameRates { get; } = new(FrameRateOption.Standard);
     public IReadOnlyList<SpeedOption> SpeedOptions { get; } =
     [
         new("0.5x", 0.5),
@@ -75,7 +76,7 @@ public partial class MainViewModel : ViewModelBase
     public partial CanvasPreset SelectedPreset { get; set; } = CanvasPreset.Hd1080p;
 
     [ObservableProperty]
-    public partial int SelectedFps { get; set; } = 30;
+    public partial FrameRateOption SelectedFps { get; set; } = FrameRateOption.Fps30;
 
     [ObservableProperty]
     public partial SpeedOption SelectedSpeed { get; set; } = new("1x", 1.0);
@@ -85,6 +86,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial double BaseWidth { get; set; } = 8.0;
+
+    [ObservableProperty]
+    public partial double SmoothingLevel { get; set; } = 0.5;
 
     [ObservableProperty]
     public partial bool IsEraserMode { get; set; }
@@ -138,11 +142,20 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool IsInjectingIntoResolve { get; set; }
 
+    [ObservableProperty]
+    public partial bool IsMappingPenDisplay { get; set; }
+
+    public bool IsWindowsPlatform => OperatingSystem.IsWindows();
+
+    public Func<IntPtr>? WindowHandleProvider { get; set; }
+
     public bool HasReferenceImage => ReferenceImage is not null;
 
     public bool CanGrabResolveFrame => !IsGrabbingResolveFrame;
 
     public bool CanInjectIntoResolve => !IsInjectingIntoResolve;
+
+    public bool CanMapPenDisplay => !IsMappingPenDisplay;
 
     public bool IsPenMode => !IsEraserMode;
 
@@ -177,40 +190,59 @@ public partial class MainViewModel : ViewModelBase
 
     private void LoadPaletteFromSettings()
     {
-        var settings = SettingsStore.Load();
-        Palette.Clear();
-        foreach (string hex in settings.PaletteColors)
+        _isLoadingSettings = true;
+        try
         {
-            try
-            {
-                Palette.Add(new ColorSwatch(StrokeColor.FromHex(hex)));
-            }
-            catch
-            {
-                // Skip malformed entries
-            }
-        }
+            var settings = SettingsStore.Load();
+            SmoothingLevel = Math.Clamp(settings.SmoothingLevel, 0.0, 1.0);
 
-        if (Palette.Count == 0)
+            Palette.Clear();
+            foreach (string hex in settings.PaletteColors)
+            {
+                try
+                {
+                    Palette.Add(new ColorSwatch(StrokeColor.FromHex(hex)));
+                }
+                catch
+                {
+                    // Skip malformed entries
+                }
+            }
+
+            if (Palette.Count == 0)
+            {
+                Palette.Add(new ColorSwatch(StrokeColor.White));
+                Palette.Add(new ColorSwatch(StrokeColor.Black));
+                Palette.Add(new ColorSwatch(StrokeColor.Red));
+                Palette.Add(new ColorSwatch(StrokeColor.Blue));
+                Palette.Add(new ColorSwatch(StrokeColor.Green));
+                Palette.Add(new ColorSwatch(StrokeColor.Yellow));
+            }
+
+            SelectSwatch(Palette[0]);
+        }
+        finally
         {
-            Palette.Add(new ColorSwatch(StrokeColor.White));
-            Palette.Add(new ColorSwatch(StrokeColor.Black));
-            Palette.Add(new ColorSwatch(StrokeColor.Red));
-            Palette.Add(new ColorSwatch(StrokeColor.Blue));
-            Palette.Add(new ColorSwatch(StrokeColor.Green));
-            Palette.Add(new ColorSwatch(StrokeColor.Yellow));
+            _isLoadingSettings = false;
         }
-
-        SelectSwatch(Palette[0]);
     }
 
     private void SavePaletteToSettings()
     {
         var settings = new AppSettings
         {
+            SmoothingLevel = Math.Clamp(SmoothingLevel, 0.0, 1.0),
             PaletteColors = Palette.Select(s => s.StrokeColor.ToHex()).ToList()
         };
         SettingsStore.Save(settings);
+    }
+
+    partial void OnSmoothingLevelChanged(double value)
+    {
+        if (!_isLoadingSettings)
+        {
+            SavePaletteToSettings();
+        }
     }
 
     private void SelectSwatch(ColorSwatch swatch)
@@ -249,6 +281,40 @@ public partial class MainViewModel : ViewModelBase
         InjectIntoResolveCommand.NotifyCanExecuteChanged();
     }
 
+    partial void OnIsMappingPenDisplayChanged(bool value)
+    {
+        MapPenDisplayCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanMapPenDisplay))]
+    private async Task MapPenDisplayAsync()
+    {
+        IntPtr hwnd = WindowHandleProvider?.Invoke() ?? IntPtr.Zero;
+        IsMappingPenDisplay = true;
+        StatusText = "Mapping pen input to this display...";
+        try
+        {
+            var result = await WindowsPenDisplayMapper.MapWindowMonitorAsync(hwnd);
+            if (!result.Success)
+            {
+                StatusText = result.Error ?? "Failed to map pen input to this display.";
+                return;
+            }
+
+            string target = string.IsNullOrWhiteSpace(result.DisplayName) ? "this display" : result.DisplayName;
+            string deviceLabel = result.MappedTouchCount > 0 ? "Pen & touch input" : "Pen input";
+            StatusText = $"{deviceLabel} mapped to {target}";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Pen display mapping error: {ex.Message}";
+        }
+        finally
+        {
+            IsMappingPenDisplay = false;
+        }
+    }
+
     [RelayCommand(CanExecute = nameof(CanInjectIntoResolve))]
     private async Task InjectIntoResolveAsync()
     {
@@ -272,7 +338,8 @@ public partial class MainViewModel : ViewModelBase
             }
 
             string tcPart = !string.IsNullOrWhiteSpace(result.Timecode) ? $" @ {result.Timecode}" : string.Empty;
-            StatusText = $"Injected into Resolve on Video {result.TrackIndex}{tcPart}";
+            string durPart = result.DurationFrames > 0 ? $" ({result.DurationFrames}f)" : string.Empty;
+            StatusText = $"Injected into Resolve on Video {result.TrackIndex}{tcPart}{durPart}";
         }
         catch (Exception ex)
         {
@@ -299,11 +366,31 @@ public partial class MainViewModel : ViewModelBase
             }
 
             using var stream = new MemoryStream(result.ImageBytes);
-            ReferenceImage = new Bitmap(stream);
+            var bitmap = new Bitmap(stream);
+            ReferenceImage = bitmap;
+
+            int targetWidth = result.Width > 0 ? result.Width : bitmap.PixelSize.Width;
+            int targetHeight = result.Height > 0 ? result.Height : bitmap.PixelSize.Height;
+            ApplyCanvasResolution(targetWidth, targetHeight);
+            if (result.FrameRate > 0)
+            {
+                ApplyFrameRate(result.FrameRate);
+            }
+
+            var metaParts = new List<string>(2);
+            if (targetWidth > 0 && targetHeight > 0)
+            {
+                metaParts.Add($"{targetWidth}x{targetHeight}");
+            }
+            if (result.FrameRate > 0)
+            {
+                metaParts.Add($"{FrameRateOption.Format(SelectedFps.Value)}fps");
+            }
 
             string tcPart = !string.IsNullOrWhiteSpace(result.Timecode) ? $" @ {result.Timecode}" : string.Empty;
+            string metaPart = metaParts.Count > 0 ? $" [{string.Join(", ", metaParts)}]" : string.Empty;
             string tlPart = !string.IsNullOrWhiteSpace(result.TimelineName) ? $" ({result.TimelineName})" : string.Empty;
-            StatusText = $"Set background to Resolve frame{tcPart}{tlPart}";
+            StatusText = $"Resolve frame{tcPart}{metaPart}{tlPart}";
         }
         catch (Exception ex)
         {
@@ -364,16 +451,55 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedPresetChanged(CanvasPreset value)
     {
+        if (value is null) return;
         Document.Width = value.Width;
         Document.Height = value.Height;
         CanvasInvalidated?.Invoke();
         StatusText = $"Canvas set to {value.Width}x{value.Height}";
     }
 
-    partial void OnSelectedFpsChanged(int value)
+    partial void OnSelectedFpsChanged(FrameRateOption value)
     {
-        Document.FrameRate = value;
+        if (value is null) return;
+        Document.FrameRate = value.Value;
         RefreshMetrics();
+    }
+
+    private void ApplyCanvasResolution(int width, int height)
+    {
+        if (width <= 0 || height <= 0) return;
+
+        var existing = Presets.FirstOrDefault(p => p.Width == width && p.Height == height);
+        if (existing is null)
+        {
+            existing = CanvasPreset.CreateForResolution(width, height);
+            Presets.Add(existing);
+        }
+
+        SelectedPreset = existing;
+        Document.Width = existing.Width;
+        Document.Height = existing.Height;
+    }
+
+    private void ApplyFrameRate(double fps)
+    {
+        if (!double.IsFinite(fps) || fps <= 0) return;
+
+        var target = FrameRateOption.FromValue(fps);
+        var existing = FrameRates.FirstOrDefault(f => Math.Abs(f.Value - target.Value) < FrameRateOption.MatchTolerance);
+        if (existing is null)
+        {
+            int insertIndex = 0;
+            while (insertIndex < FrameRates.Count && FrameRates[insertIndex].Value < target.Value)
+            {
+                insertIndex++;
+            }
+            FrameRates.Insert(insertIndex, target);
+            existing = target;
+        }
+
+        SelectedFps = existing;
+        Document.FrameRate = existing.Value;
     }
 
     partial void OnSelectedSpeedChanged(SpeedOption value)
@@ -606,15 +732,8 @@ public partial class MainViewModel : ViewModelBase
         _redoStack.Clear();
         Document = loaded;
 
-        var matchingPreset = Presets.FirstOrDefault(p => p.Width == loaded.Width && p.Height == loaded.Height);
-        if (matchingPreset is not null)
-        {
-            SelectedPreset = matchingPreset;
-        }
-        if (FrameRates.Contains(loaded.FrameRate))
-        {
-            SelectedFps = loaded.FrameRate;
-        }
+        ApplyCanvasResolution(loaded.Width, loaded.Height);
+        ApplyFrameRate(loaded.FrameRate);
 
         RefreshMetrics();
         StatusText = $"Loaded {loaded.Strokes.Count} strokes.";
@@ -629,8 +748,13 @@ public partial class MainViewModel : ViewModelBase
             : Document.Strokes;
         double rawDuration = active.Count == 0 ? 0 : active.Max(s => s.EndTimeMs);
         TotalDurationMs = rawDuration / Math.Max(0.1, SelectedSpeed.Multiplier);
-        int frames = WriteOnTimeline.TimeMsToFrame(TotalDurationMs, SelectedFps);
-        StatusText = $"{Document.Strokes.Count} stroke(s) • {TotalDurationMs / 1000.0:0.0}s @ {SelectedSpeed.Label} ({frames}f / {SelectedFps}fps)";
+        double fps = SelectedFps?.Value ?? Document.FrameRate;
+        if (!double.IsFinite(fps) || fps <= 0)
+        {
+            fps = 30.0;
+        }
+        int frames = WriteOnTimeline.TimeMsToFrame(TotalDurationMs, fps);
+        StatusText = $"{Document.Strokes.Count} stroke(s) • {TotalDurationMs / 1000.0:0.0}s @ {SelectedSpeed.Label} ({frames}f / {FrameRateOption.Format(fps)}fps)";
         CanvasInvalidated?.Invoke();
     }
 }

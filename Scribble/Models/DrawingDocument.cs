@@ -1,4 +1,4 @@
-namespace Scribble.Core.Models;
+namespace Scribble.Models;
 
 /// <summary>
 /// Root document containing canvas dimensions, frame rate, and recorded strokes.
@@ -7,7 +7,7 @@ public sealed class DrawingDocument
 {
     public int Width { get; set; } = CanvasPreset.Hd1080p.Width;
     public int Height { get; set; } = CanvasPreset.Hd1080p.Height;
-    public int FrameRate { get; set; } = 30;
+    public double FrameRate { get; set; } = 30.0;
     public List<Stroke> Strokes { get; init; } = [];
 
     public double TotalDurationMs =>

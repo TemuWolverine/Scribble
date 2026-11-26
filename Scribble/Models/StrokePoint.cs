@@ -1,4 +1,4 @@
-namespace Scribble.Core.Models;
+namespace Scribble.Models;
 
 /// <summary>
 /// A single stylus/pointer sample captured during a stroke.

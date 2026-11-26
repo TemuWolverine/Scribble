@@ -17,6 +17,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Scribble.Core\Scribble.Core.csproj" />
+    <ProjectReference Include="..\Scribble\Scribble.csproj" />
   </ItemGroup>
 </Project>

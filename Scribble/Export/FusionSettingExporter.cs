@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text;
-using Scribble.Core.Models;
-using Scribble.Core.Processing;
+using Scribble.Models;
+using Scribble.Processing;
 
-namespace Scribble.Core.Export;
+namespace Scribble.Export;
 
 public sealed record FusionExportOptions(
     bool CompressIdleGaps = true,
@@ -61,7 +61,7 @@ public static class FusionSettingExporter
         options ??= new FusionExportOptions();
         var strokes = GetPreparedStrokes(document, options);
         int requiredFrames = CalculateRequiredFrames(document, strokes, options);
-        int globalEnd = Math.Max(1, requiredFrames - 1);
+        int globalEnd = Math.Max(0, requiredFrames - 1);
         string finalOutputNode = strokes.Count == 0 ? "CanvasBg" : $"StrokeMerge_{strokes.Count}";
 
         var sb = new StringBuilder(8192);
@@ -101,6 +101,11 @@ public static class FusionSettingExporter
         IReadOnlyList<Stroke> strokes,
         FusionExportOptions options)
     {
+        if (strokes.Count == 0)
+        {
+            return 1;
+        }
+
         double speed = Math.Max(0.1, options.SpeedMultiplier);
         int maxEndFrame = 0;
 
@@ -113,13 +118,12 @@ public static class FusionSettingExporter
             }
         }
 
-        int fps = Math.Max(1, document.FrameRate);
-        return Math.Max(fps * 5, maxEndFrame + fps);
+        return Math.Max(1, maxEndFrame + 1);
     }
 
     private static (int StartFrame, int EndFrame) ComputeStrokeFrameRange(
         Stroke stroke,
-        int frameRate,
+        double frameRate,
         double speed,
         int minStrokeFrames)
     {
