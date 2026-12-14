@@ -11,6 +11,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AvaloniaResource Include="..\Assets\logo.ico" Link="Assets\logo.ico" />
+    <AvaloniaResource Include="..\Assets\Logo.png" Link="Assets\Logo.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
@@ -19,5 +24,9 @@
       <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
     </PackageReference>
     <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="Assets\" />
   </ItemGroup>
 </Project>
