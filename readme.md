@@ -1,3 +1,6 @@
+<img width="300" height="300" alt="Scribble" src="https://github.com/user-attachments/assets/518da25d-86cd-4220-bd00-03e50fc54644" />
+
+
 # Scribble
 
 A freehand drawing and write-on animation tool for DaVinci Resolve, built with C# and Avalonia for **Windows**.
